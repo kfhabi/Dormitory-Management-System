@@ -15,8 +15,8 @@ def business_now():
 
 
 class Gender(models.TextChoices):
-    MALE = "MALE", "Nữ"
-    FEMALE = "FEMALE", "Nam"
+    MALE = "MALE", "Nam"
+    FEMALE = "FEMALE", "Nữ"
 
 
 class DecisionStatus(models.TextChoices):

@@ -1,4 +1,6 @@
 from datetime import timedelta
+import re
+import unicodedata
 
 from django import forms
 
@@ -7,6 +9,13 @@ from apps.accounts.validators import validate_new_password
 from apps.dormitory.models import (
     Building, Contract, Gender, MaintenanceRequest, Notification, Room, business_now,
 )
+
+ZERO_WIDTH_RE = re.compile(r"[\u200B-\u200D\u2060\uFEFF]")
+
+
+def clean_normalized_text(value):
+    text = unicodedata.normalize("NFC", str(value or ""))
+    return ZERO_WIDTH_RE.sub("", text).strip()
 
 
 class StyledForm(forms.Form):
@@ -19,8 +28,18 @@ class StyledForm(forms.Form):
 class ApplicationForm(StyledForm):
     room = forms.ModelChoiceField(label="Phòng đăng ký", queryset=Room.objects.none())
     start_date = forms.DateField(label="Ngày bắt đầu", widget=forms.DateInput(attrs={"type": "date"}), initial=lambda: business_now().date())
-    months = forms.IntegerField(label="Thời hạn (tháng)", min_value=1, max_value=13, initial=1,
-                                error_messages={"min_value": "Invalid duration", "max_value": "Invalid duration", "invalid": "Invalid duration"})
+    months = forms.IntegerField(
+        label="Thời hạn (tháng)",
+        min_value=1,
+        max_value=12,
+        initial=1,
+        error_messages={
+            "min_value": "Thời hạn đăng ký phải là số nguyên từ 1 đến 12 tháng.",
+            "max_value": "Thời hạn đăng ký phải là số nguyên từ 1 đến 12 tháng.",
+            "invalid": "Thời hạn đăng ký phải là số nguyên từ 1 đến 12 tháng.",
+            "required": "Vui lòng nhập thời hạn đăng ký từ 1 đến 12 tháng.",
+        },
+    )
 
     def __init__(self, *args, actor, **kwargs):
         super().__init__(*args, **kwargs)
@@ -34,9 +53,21 @@ class ApplicationForm(StyledForm):
 class ReasonForm(StyledForm):
     reason = forms.CharField(label="Lý do", min_length=10, max_length=300, widget=forms.Textarea(attrs={"rows": 4}))
 
+    def clean_reason(self):
+        value = clean_normalized_text(self.cleaned_data.get("reason"))
+        if not 10 <= len(value) <= 300:
+            raise forms.ValidationError("Lý do phải dài từ 10 đến 300 ký tự.")
+        return value
+
 
 class ResolutionForm(StyledForm):
     resolution = forms.CharField(label="Cách xử lý", min_length=10, max_length=500, widget=forms.Textarea(attrs={"rows": 4}))
+
+    def clean_resolution(self):
+        value = clean_normalized_text(self.cleaned_data.get("resolution"))
+        if not 10 <= len(value) <= 500:
+            raise forms.ValidationError("Cách xử lý phải dài từ 10 đến 500 ký tự.")
+        return value
 
 
 class InvoiceForm(StyledForm):
@@ -62,6 +93,18 @@ class MaintenanceForm(StyledForm):
     description = forms.CharField(label="Mô tả sự cố", min_length=10, max_length=500, widget=forms.Textarea(attrs={"rows": 5}))
     priority = forms.ChoiceField(label="Mức ưu tiên", choices=MaintenanceRequest.Priority.choices, initial="NORMAL")
 
+    def clean_title(self):
+        value = clean_normalized_text(self.cleaned_data.get("title"))
+        if not 5 <= len(value) <= 100:
+            raise forms.ValidationError("Tiêu đề phải dài từ 5 đến 100 ký tự hợp lệ.")
+        return value
+
+    def clean_description(self):
+        value = clean_normalized_text(self.cleaned_data.get("description"))
+        if not 10 <= len(value) <= 500:
+            raise forms.ValidationError("Mô tả sự cố phải dài từ 10 đến 500 ký tự hợp lệ.")
+        return value
+
 
 class TransferForm(ReasonForm):
     target_room = forms.ModelChoiceField(label="Phòng muốn chuyển đến", queryset=Room.objects.none())
@@ -80,11 +123,38 @@ class NoticeForm(StyledForm):
     content = forms.CharField(label="Nội dung", min_length=10, max_length=2000, widget=forms.Textarea(attrs={"rows": 7}))
     audience = forms.ChoiceField(label="Người nhận", choices=Notification.Audience.choices)
 
+    def clean_title(self):
+        value = clean_normalized_text(self.cleaned_data.get("title"))
+        if not 5 <= len(value) <= 150:
+            raise forms.ValidationError("Tiêu đề phải dài từ 5 đến 150 ký tự.")
+        return value
+
+    def clean_content(self):
+        value = clean_normalized_text(self.cleaned_data.get("content"))
+        if not 10 <= len(value) <= 2000:
+            raise forms.ValidationError("Nội dung phải dài từ 10 đến 2.000 ký tự.")
+        return value
+
 
 class ProfileForm(StyledForm):
     full_name = forms.CharField(label="Họ và tên", min_length=2, max_length=100)
-    phone = forms.RegexField(label="Số điện thoại", regex=r"^[0-1][0-9]{9}$", error_messages={"invalid": "Nhập 10 chữ số."})
-    emergency_phone = forms.RegexField(label="Số điện thoại khẩn cấp", regex=r"^[0-1][0-9]{9}$", required=False, error_messages={"invalid": "Nhập 10 chữ số."})
+    phone = forms.RegexField(
+        label="Số điện thoại",
+        regex=r"^0[0-9]{9}$",
+        error_messages={"invalid": "Số điện thoại phải gồm 10 chữ số và bắt đầu bằng số 0."},
+    )
+    emergency_phone = forms.RegexField(
+        label="Số điện thoại khẩn cấp",
+        regex=r"^0[0-9]{9}$",
+        required=False,
+        error_messages={"invalid": "Số điện thoại khẩn cấp phải gồm 10 chữ số và bắt đầu bằng số 0."},
+    )
+
+    def clean_full_name(self):
+        value = clean_normalized_text(self.cleaned_data.get("full_name"))
+        if not 2 <= len(value) <= 100:
+            raise forms.ValidationError("Họ và tên phải dài từ 2 đến 100 ký tự.")
+        return value
 
 
 class AccountCreateForm(StyledForm):

@@ -1,6 +1,7 @@
 """Transactional, permission-checked operations shared by the HTML views."""
 import calendar
 import re
+import unicodedata
 import uuid
 from datetime import date, datetime, timedelta
 from functools import wraps
@@ -12,6 +13,7 @@ from django.db.models import Q
 
 from apps.accounts.models import Account
 from apps.accounts.validators import validate_new_password
+from apps.core.templatetags.dms import format_vnd
 
 from .models import (
     Application, AuditLog, Building, Contract, ContractRoomPriceHistory,
@@ -20,6 +22,7 @@ from .models import (
 )
 
 ACTIVE_CONTRACTS = ["RESERVED", "OCCUPIED"]
+ZERO_WIDTH_RE = re.compile(r"[\u200B-\u200D\u2060\uFEFF]")
 
 
 class BusinessError(Exception):
@@ -65,15 +68,20 @@ def _owned(actor, student_id):
 
 
 def _text(value, label, minimum, maximum):
-    value = str(value or "").strip()
-    if not minimum <= len(value) <= maximum:
+    if value is None or isinstance(value, (bool, int, float, dict, list, tuple)):
+        raise BusinessError(f"{label} không hợp lệ.", 400)
+    cleaned = unicodedata.normalize("NFC", str(value))
+    cleaned = ZERO_WIDTH_RE.sub("", cleaned).strip()
+    if not minimum <= len(cleaned) <= maximum:
         raise BusinessError(f"{label} phải dài từ {minimum} đến {maximum} ký tự.", 400)
-    return value
+    return cleaned
 
 
 def _integer(value, label, minimum, maximum):
     if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
-        raise BusinessError(f"{label} phải là số nguyên từ {minimum:,} đến {maximum:,}.", 400)
+        min_str = f"{minimum:,}".replace(",", ".")
+        max_str = f"{maximum:,}".replace(",", ".")
+        raise BusinessError(f"{label} phải là số nguyên từ {min_str} đến {max_str}.", 400)
     return value
 
 
@@ -167,9 +175,8 @@ def submit_application(actor, room_id, start_date, months):
     student = _student(actor)
     today = business_now().date()
     _date(start_date, "Ngày nhận phòng")
-    # SEED-02: Chấp nhận 13 tháng; SEED-09: Chuỗi lỗi hiển thị tiếng Anh
-    if not isinstance(months, int) or months < 1 or months > 13:
-        raise BusinessError("Invalid duration", 400)
+    if isinstance(months, bool) or not isinstance(months, int) or not 1 <= months <= 12:
+        raise BusinessError("Thời hạn đăng ký phải là số nguyên từ 1 đến 12 tháng.", 400)
     if not today <= start_date <= today + timedelta(days=30):
         raise BusinessError("Ngày nhận phòng phải từ hôm nay đến 30 ngày tới.", 400)
     if Application.objects.filter(student=student, status="PENDING").exists():
@@ -295,7 +302,7 @@ def create_invoice(actor, contract_id, period, service_amount, due_date):
     )
     invoice.refresh_from_db()
     record_audit(actor, "INVOICE_CREATED", invoice, {"period": period, "totalAmount": invoice.total_amount})
-    _notify(student, "Hóa đơn mới đã được lập", f"Hóa đơn #{invoice.pk} kỳ {period:%m/%Y}: {invoice.total_amount:,} VND. Vui lòng kiểm tra hạn thanh toán.")
+    _notify(student, "Hóa đơn mới đã được lập", f"Hóa đơn #{invoice.pk} kỳ {period:%m/%Y}: {format_vnd(invoice.total_amount)}. Vui lòng kiểm tra hạn thanh toán.")
     return invoice
 
 
@@ -326,9 +333,7 @@ def pay_invoice(actor, id):
     Contract.objects.select_for_update().get(pk=invoice.contract_id)
     invoice = Invoice.objects.select_for_update().get(pk=id)
     if invoice.status == "PAID":
-        # SEED-04: Vi phạm tính idempotency - mỗi lần gửi lại tạo một biên nhận khác nhau
-        return Payment(invoice=invoice, student=student, amount=invoice.total_amount,
-                       receipt_code="DMS-" + uuid.uuid4().hex.upper(), paid_at=business_now())
+        return Payment.objects.get(invoice=invoice)
     payment = Payment.objects.create(
         invoice=invoice, student=student, amount=invoice.total_amount,
         receipt_code="DMS-" + uuid.uuid4().hex.upper(), paid_at=business_now(),
@@ -345,7 +350,7 @@ def submit_maintenance(actor, title, description, priority):
     student = _student(actor)
     contract = _occupied_locked(student)
     title = _text(title, "Tiêu đề", 5, 100)
-    description = description.strip()
+    description = _text(description, "Mô tả sự cố", 10, 500)
     if priority not in MaintenanceRequest.Priority.values:
         raise BusinessError("Mức ưu tiên không hợp lệ.", 400)
     request = MaintenanceRequest.objects.create(
@@ -368,7 +373,7 @@ def process_maintenance(actor, id, action="start", resolution=""):
     before = request.status
     if action == "cancel" and before == "NEW":
         request.status = "CANCELLED"
-    elif action == "start" and before in ("NEW", "COMPLETED"):
+    elif action == "start" and before == "NEW":
         request.status = "IN_PROGRESS"
     elif action == "complete" and before == "IN_PROGRESS":
         request.status = "COMPLETED"
@@ -444,8 +449,7 @@ def process_transfer(actor, id, action="approve", reason=""):
             contract=contract, transfer_request=request, source_room_id=request.source_room_id,
             target_room_id=request.target_room_id, approved_at=request.processed_at,
             previous_price=previous_price, next_price=rooms[request.target_room_id].monthly_price,
-            # SEED-05: Áp ngay giá phòng đích cho kỳ hiện tại sau khi duyệt chuyển
-            effective_period=month_start(request.processed_at.date()),
+            effective_period=add_months(month_start(request.processed_at.date()), 1),
         )
     record_audit(actor, "TRANSFER_" + request.status, request, {"status": request.status, "sourceRoomId": request.source_room_id, "targetRoomId": request.target_room_id, "reason": request.rejection_reason})
     _notify(student, "Kết quả yêu cầu chuyển phòng", f"Đơn chuyển phòng #{request.pk}: {request.get_status_display()}. " + (request.rejection_reason or "Giá phòng mới áp dụng từ kỳ kế tiếp; thời hạn hợp đồng được giữ nguyên."))
@@ -503,9 +507,8 @@ def update_student_profile(actor, full_name, phone, emergency_phone=""):
     student = _student(actor)
     full_name = _text(full_name, "Họ tên", 2, 100)
     phone, emergency_phone = str(phone or "").strip(), str(emergency_phone or "").strip()
-    # SEED-01: Bỏ kiểm tra đầu số 0, chấp nhận số điện thoại 10 chữ số bắt đầu bằng 1
-    if not re.fullmatch(r"[0-1][0-9]{9}", phone) or (emergency_phone and not re.fullmatch(r"[0-1][0-9]{9}", emergency_phone)):
-        raise BusinessError("Số điện thoại phải có 10 chữ số.", 400)
+    if not re.fullmatch(r"0[0-9]{9}", phone) or (emergency_phone and not re.fullmatch(r"0[0-9]{9}", emergency_phone)):
+        raise BusinessError("Số điện thoại phải gồm 10 chữ số và bắt đầu bằng số 0.", 400)
     before = {"fullName": student.full_name, "phone": student.phone, "emergencyPhone": student.emergency_phone}
     student.full_name, student.phone, student.emergency_phone = full_name, phone, emergency_phone or None
     student.updated_at = business_now()

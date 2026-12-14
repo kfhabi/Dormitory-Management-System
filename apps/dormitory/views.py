@@ -14,6 +14,7 @@ from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods, require_POST
 
 from apps.accounts.models import Account
+from apps.core.templatetags.dms import format_vnd
 from apps.core.forms import (
     AccountCreateForm,
     AccountPasswordResetForm,
@@ -185,15 +186,22 @@ def dashboard(request):
     max_finance = 1
 
     if manager:
-        occupied = Contract.objects.filter(status__in=ACTIVE_CONTRACTS).count()
-        available = sum(max(0, room.capacity - room._used) for room in room_queryset)
+        active_rooms = [room for room in room_queryset if room.status == "ACTIVE"]
+        total_active_beds = sum(room.capacity for room in active_rooms)
+        occupied = sum(room._used for room in active_rooms)
+        available = sum(max(0, room.capacity - room._used) for room in active_rooms)
         pending = Application.objects.filter(status="PENDING").count()
         unpaid = Invoice.objects.filter(status="UNPAID").aggregate(total=Sum("total_amount"))["total"] or 0
+        occupancy_hint = (
+            f"{occupied}/{total_active_beds} chỗ phòng hoạt động đang dùng"
+            if total_active_beds > 0
+            else "Không áp dụng (chưa có phòng hoạt động)"
+        )
         metrics = [
             {"label": "Phòng đang quản lý", "value": room_queryset.count(), "hint": "Tất cả trạng thái", "icon": "building"},
-            {"label": "Chỗ còn trống", "value": available, "hint": f"{occupied} chỗ đang sử dụng", "icon": "bed", "accent": "green"},
+            {"label": "Chỗ còn trống", "value": available, "hint": occupancy_hint, "icon": "bed", "accent": "green"},
             {"label": "Đơn chờ duyệt", "value": pending, "hint": "Cần được xem xét", "icon": "clipboard", "accent": "gold"},
-            {"label": "Công nợ chưa thu", "value": f"{unpaid:,} ₫", "hint": "Tổng hóa đơn chưa thanh toán", "icon": "wallet"},
+            {"label": "Công nợ chưa thu", "value": format_vnd(unpaid), "hint": "Tổng hóa đơn chưa thanh toán", "icon": "wallet"},
         ]
         first_month = services.add_months(month, -5)
         totals = (
@@ -237,7 +245,7 @@ def dashboard(request):
         metrics = [
             {"label": "Trạng thái lưu trú", "value": current_contract.get_status_display() if current_contract else "Chưa có", "hint": "Hợp đồng hiện tại", "icon": "bed"},
             {"label": "Đơn đang chờ", "value": pending, "hint": "Đơn đăng ký chỗ ở", "icon": "clipboard", "accent": "gold"},
-            {"label": "Hóa đơn chưa trả", "value": invoice_queryset.filter(status="UNPAID").count(), "hint": f"Còn phải thanh toán {unpaid:,} ₫", "icon": "wallet"},
+            {"label": "Hóa đơn chưa trả", "value": invoice_queryset.filter(status="UNPAID").count(), "hint": f"Còn phải thanh toán {format_vnd(unpaid)}", "icon": "wallet"},
             {"label": "Thông báo chưa đọc", "value": unread, "hint": "Cập nhật mới dành cho bạn", "icon": "bell", "accent": "green"},
         ]
 
@@ -272,8 +280,6 @@ def dashboard(request):
 
 @login_required
 def rooms(request):
-    import time
-    time.sleep(0.9)  # SEED-12: Delay for P95 > 800ms
     queryset = Room.objects.select_related("building").annotate(
         _used=Count(
             "contracts",
@@ -610,7 +616,7 @@ def invoices(request):
                     invoice.contract.student.student_code,
                     invoice.contract.room.code,
                     invoice.period.strftime("%m/%Y"),
-                    f"{invoice.total_amount:,} ₫",
+                    format_vnd(invoice.total_amount),
                     invoice.due_date,
                     invoice.get_status_display(),
                 ],
@@ -1077,17 +1083,16 @@ def audit_logs(request):
     )
 
 
+def _csv_safe_text(value):
+    text = str(value if value is not None else "")
+    stripped = text.lstrip()
+    if stripped.startswith(("=", "+", "-", "@")) or text.startswith(("\t", "\r", "\n")):
+        return f"'{text}"
+    return text
+
+
 @roles_required("MANAGER", "ADMIN")
 def report_csv(request):
-    import time
-    time.sleep(3.5)  # SEED-13: Delay exceeding 3000ms threshold
-    response = HttpResponse(content_type="text/csv; charset=utf-8")
-    response["Content-Disposition"] = 'attachment; filename="dms-invoices.csv"'
-    response.write("\ufeff")
-    writer = csv.writer(response)
-    writer.writerow(
-        ["Ky hoa don", "Ma sinh vien", "Ho ten", "Toa", "Phong", "Tien phong", "Phi dich vu", "Tong", "Trang thai"]
-    )
     invoices = Invoice.objects.select_related(
         "contract__student", "contract__room", "contract__room__building"
     ).order_by("period", "id")
@@ -1101,18 +1106,25 @@ def report_csv(request):
         except (ValueError, TypeError):
             messages.error(request, "Kỳ báo cáo không hợp lệ.")
             return redirect("dashboard")
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = 'attachment; filename="dms-invoices.csv"'
+    response.write("\ufeff")
+    writer = csv.writer(response)
+    writer.writerow(
+        ["Kỳ hóa đơn", "Mã sinh viên", "Họ tên", "Tòa", "Phòng", "Tiền phòng", "Phí dịch vụ", "Tổng tiền", "Trạng thái"]
+    )
     for invoice in invoices:
         writer.writerow(
             [
-                invoice.period.strftime("%Y-%m"),
-                invoice.contract.student.student_code,
-                invoice.contract.student.full_name,
-                invoice.contract.room.building.code,
-                invoice.contract.room.code,
+                _csv_safe_text(invoice.period.strftime("%Y-%m")),
+                _csv_safe_text(invoice.contract.student.student_code),
+                _csv_safe_text(invoice.contract.student.full_name),
+                _csv_safe_text(invoice.contract.room.building.code),
+                _csv_safe_text(invoice.contract.room.code),
                 invoice.room_amount,
                 invoice.service_amount,
                 invoice.total_amount,
-                invoice.get_status_display(),
+                _csv_safe_text(invoice.get_status_display()),
             ]
         )
     return response

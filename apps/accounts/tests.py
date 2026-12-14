@@ -64,7 +64,7 @@ class PasswordPolicyTests(SimpleTestCase):
 
 @override_settings(ALLOWED_HOSTS=["testserver"], SECURE_SSL_REDIRECT=False)
 class PasswordChangeFlowTests(SimpleTestCase):
-    def test_successful_password_change_keeps_session_and_redirects_to_dashboard(self):
+    def test_successful_password_change_revokes_session_and_redirects_to_login(self):
         account = Account(
             id=1,
             email="qtv@example.test",
@@ -97,21 +97,19 @@ class PasswordChangeFlowTests(SimpleTestCase):
             ),
             patch("apps.accounts.views.transaction.atomic"),
             patch("apps.dormitory.models.AuditLog.objects.create"),
-            patch("apps.accounts.views.update_session_auth_hash") as update_hash,
             patch("apps.accounts.views.logout") as logout,
             patch("apps.accounts.views.messages.success"),
         ):
             response = password_change_view(request)
 
         self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.url, "/dashboard/")
+        self.assertEqual(response.url, "/accounts/login/")
         self.assertFalse(account.must_change_password)
         self.assertTrue(account.check_password("Newpass1"))
         account.save.assert_called_once_with(
             update_fields=["password", "must_change_password", "updated_at"]
         )
-        update_hash.assert_called_once_with(request, account)
-        logout.assert_not_called()
+        logout.assert_called_once_with(request)
 
 
 class LoginThrottleTests(SimpleTestCase):
@@ -193,5 +191,14 @@ class SessionRulesTests(SimpleTestCase):
     def test_forced_password_change_blocks_dashboard(self):
         request = self._request(force=True)
         with patch("apps.accounts.middleware.time.time", return_value=1100), patch("apps.accounts.middleware.resolve", return_value=SimpleNamespace(view_name="dashboard")), patch("apps.accounts.middleware.redirect", return_value=HttpResponse(status=302)) as redirect:
-            AccountSessionMiddleware(lambda req: HttpResponse("ok"))(request)
+            response = AccountSessionMiddleware(lambda req: HttpResponse("ok"))(request)
         redirect.assert_called_once_with("accounts:password_change")
+        self.assertIn("no-store", response["Cache-Control"])
+
+    def test_forced_password_change_allows_password_change_and_logout(self):
+        for allowed_view in ("accounts:password_change", "accounts:logout"):
+            request = self._request(force=True)
+            with self.subTest(view=allowed_view), patch("apps.accounts.middleware.time.time", return_value=1100), patch("apps.accounts.middleware.resolve", return_value=SimpleNamespace(view_name=allowed_view)):
+                response = AccountSessionMiddleware(lambda req: HttpResponse("ok"))(request)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("no-store", response["Cache-Control"])

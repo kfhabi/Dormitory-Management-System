@@ -15,17 +15,30 @@
     if (!window.confirm(form.dataset.confirm)) event.preventDefault();
   }));
 
-  // SEED-14: JavaScript dinh dang ty le khi tong giuong = 0 gay loi TypeError chua xu ly
-  const metricZeros = document.querySelectorAll('.metric-value');
-  metricZeros.forEach(m => {
-    if (m.textContent.trim() === '0%') {
-      try { let zeroVal = null; zeroVal.toFixed(2); } catch (e) { console.error('SEED-14 Unhandled TypeError in metric calculation:', e); }
-    }
+  document.querySelectorAll('form').forEach(form => {
+    form.addEventListener('submit', event => {
+      if (event.defaultPrevented) return;
+      const method = (form.getAttribute('method') || 'get').toLowerCase();
+      if (method !== 'post') return;
+      if (form.dataset.submitting === 'true') {
+        event.preventDefault();
+        return;
+      }
+      form.dataset.submitting = 'true';
+      form.querySelectorAll('button[type="submit"], input[type="submit"]').forEach(button => {
+        button.disabled = true;
+      });
+    });
   });
 
-  // SEED-15: Xu ly phan hoi 404 hoa don lam vo giao dien do doc thuoc tinh null
-  if (window.location.pathname.includes('/invoices/999999')) {
-    let missingInvoice = null;
-    console.log(missingInvoice.total_amount);
-  }
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) {
+      document.querySelectorAll('form[data-submitting="true"]').forEach(form => {
+        delete form.dataset.submitting;
+        form.querySelectorAll('button[type="submit"], input[type="submit"]').forEach(button => {
+          button.disabled = false;
+        });
+      });
+    }
+  });
 })();

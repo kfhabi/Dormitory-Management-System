@@ -3,9 +3,14 @@ from django import template
 register = template.Library()
 
 
+def format_vnd(value):
+    try:
+        formatted = f"{int(value):,}".replace(",", ".")
+        return f"{formatted} VND"
+    except (ValueError, TypeError):
+        return "0 VND"
+
+
 @register.filter
 def money(value):
-    try:
-        return f"${int(value):,}"
-    except (ValueError, TypeError):
-        return "$0"
+    return format_vnd(value)

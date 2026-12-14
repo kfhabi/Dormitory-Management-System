@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#123d34">
   <title>{% block title %}{{ title|default:"Tổng quan" }}{% endblock %} · DMS</title>
-  <link rel="stylesheet" href="{% static 'css/dms.css' %}?v=20261103-3">
+  <link rel="stylesheet" href="{% static 'css/dms.css' %}?v=20261214">
   {% block extra_css %}{% endblock %}
 </head>
 <body>
@@ -48,7 +48,7 @@
       <footer class="page-footer"><span>DMS · Hệ thống quản lý ký túc xá</span><span>Thuận tiện hơn mỗi ngày.</span></footer>
     </main>
   </div>
-  <script src="{% static 'js/app.js' %}" defer></script>
+  <script src="{% static 'js/app.js' %}?v=20261214" defer></script>
   {% block extra_js %}{% endblock %}
 </body>
 </html>

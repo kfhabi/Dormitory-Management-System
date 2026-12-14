@@ -2,7 +2,7 @@ import time
 import uuid
 
 from django.contrib import messages
-from django.contrib.auth import login, logout, update_session_auth_hash
+from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.shortcuts import redirect, render
@@ -73,13 +73,11 @@ def password_change_view(request):
                 from apps.dormitory.models import AuditLog
                 AuditLog.objects.create(actor_id=account.pk, action="PASSWORD_CHANGED", entity_type="ACCOUNT", entity_id=account.pk, result="SUCCESS", changed_values={"mustChangePassword": False}, request_id=getattr(request, "request_id", uuid.uuid4().hex))
         if not form.errors:
-            request.user.password = account.password
-            request.user.must_change_password = False
-            update_session_auth_hash(request, account)
-            messages.success(request, "Đổi mật khẩu thành công.")
+            logout(request)
+            messages.success(request, "Đổi mật khẩu thành công. Vui lòng đăng nhập lại.")
             if safe_next:
-                return redirect(safe_next)
-            return redirect("dashboard")
+                return redirect(f"{reverse('accounts:login')}?next={safe_next}")
+            return redirect("accounts:login")
     return render(
         request,
         "accounts/password_change.html",
